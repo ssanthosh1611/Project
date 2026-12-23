@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI Flashcard Generator</title>
+<meta name="claude:search" content="A study website that turns typed notes, TXT files or PDFs into flashcards in the browser. Students flip cards, take multiple-choice quizzes, edit saved sets and see progress. White and light-blue design with index-card styling.">
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f8ff;--card:#fff;--ink:#10233f;--mute:#506684;--blue:#1763d6;--pale:#d9eaff;--rule:#b9d5fb;--ok:#dcf5e4;--no:#ffe1de;--margin:#e4666f;box-sizing:border-box;color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0c1626;--card:#142239;--ink:#e8f1ff;--mute:#a3b8d6;--blue:#6ea8ff;--pale:#1d3457;--rule:#2d4a75;--ok:#174029;--no:#4d2527;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0c1626;--card:#142239;--ink:#e8f1ff;--mute:#a3b8d6;--blue:#6ea8ff;--pale:#1d3457;--rule:#2d4a75;--ok:#174029;--no:#4d2527;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Lexend,system-ui,sans-serif}
+nav{display:flex;flex-wrap:wrap;gap:4px;padding:12px 16px;background:var(--card);border-bottom:2px solid var(--rule)}
+nav a{color:var(--ink);text-decoration:none;padding:4px 10px;border-radius:20px;font-size:14px}
+nav a[aria-current]{background:var(--pale);font-weight:700}
+main{max-width:760px;margin:auto;padding:28px 16px 60px}
+h1{font-size:clamp(28px,6vw,44px);line-height:1.15;margin:0 0 12px}
+input,textarea,select{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:10px;margin:4px 0 12px}
+button,.btn{font:inherit;font-weight:500;border:2px solid var(--blue);background:var(--blue);color:var(--card);border-radius:10px;padding:8px 16px;cursor:pointer;text-decoration:none;display:inline-block}
+button.alt,.btn.alt{background:none;color:var(--blue)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.box{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:16px;margin:12px 0}
+.flip{width:100%;border:0;background:none;padding:0;perspective:1000px;color:var(--ink)}
+.inner{display:grid;transform-style:preserve-3d;transition:transform .5s}
+.flip.on .inner{transform:rotateY(180deg)}
+.face{grid-area:1/1;backface-visibility:hidden;-webkit-backface-visibility:hidden;min-height:250px;display:flex;align-items:center;justify-content:center;padding:40px 36px;font-size:21px;overflow-wrap:anywhere;border:1px solid var(--rule);border-radius:14px;background:linear-gradient(90deg,transparent 24px,var(--margin) 24px 26px,transparent 26px),repeating-linear-gradient(var(--card) 0 31px,var(--rule) 31px 32px)}
+.back{transform:rotateY(180deg)}
+.opt{display:block;width:100%;text-align:left;margin:8px 0;background:var(--card);color:var(--ink);border-color:var(--rule)}
+.opt.ok{background:var(--ok)}.opt.no{background:var(--no)}
+progress{width:100%;accent-color:var(--blue)}
+.mute{color:var(--mute);font-size:14px}
+@media(prefers-reduced-motion:reduce){.inner{transition:none}}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<main id="app"></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+const KEY='flashcards-v1';
+let db={sets:[],quizzes:[],sessions:0,recent:[],done:{},user:null,accounts:{}};
+try{db=Object.assign(db,JSON.parse(localStorage.getItem(KEY)))}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const pages={home:'Home',login:'Login',register:'Register',dashboard:'Dashboard',generate:'Generate',study:'Study',quiz:'Quiz',cards:'My Flashcards',progress:'Progress',about:'About'};
+let current=null,order=[],pos=0,quiz=null;
+
+/* Rule-based generator: a stand-in for the AI model */
+const stop=new Set('the a an and or of to in is are was were it its this that these those with for on as by be can has have from which also very'.split(' '));
+function generate(text){
+  const seen=new Set,out=[];
+  let subject='';
+  for(const raw of text.replace(/\s+/g,' ').match(/[^.!?]+[.!?]?/g)||[]){
+    const s=raw.trim().replace(/[.!?]$/,'');
+    if(s.split(' ').length<4)continue;
+    let q,a,level,m;
+    if(m=s.match(/^(.{2,60}?) (is|are) ((?:a|an|the) .+|defined as .+)$/i)){
+      subject=m[1].replace(/^(a|an|the) /i,'');
+      q=`What ${m[2]} ${subject}?`;a=s;level='Beginner';
+    }else if(m=s.match(/^(.{2,60}?) (supports|uses|provides|includes|contains) (.+)$/i)){
+      const who=/^(it|they)\b/i.test(m[1])&&subject?subject:m[1].replace(/^it .*and /i,'');
+      q=`What does ${who} ${m[2].toLowerCase().replace(/s$/,'')}?`;a=m[3];level='Intermediate';
+    }else{
+      const word=(s.match(/[A-Za-z][A-Za-z-]{4,}/g)||[]).filter(w=>!stop.has(w.toLowerCase())).sort((x,y)=>y.length-x.length)[0];
+      if(!word)continue;
+      q='Fill in the blank: '+s.replace(word,'_____');a=word;level='Advanced';
+    }
+    if(!seen.has(q.toLowerCase())){seen.add(q.toLowerCase());out.push({id:uid(),q,a,level})}
+  }
+  return out.slice(0,30);
+}
+async function readFile(f){
+  if(!/\.pdf$/i.test(f.name))return f.text();
+  const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+  let t='';
+  for(let i=1;i<=pdf.numPages;i++)t+=(await(await pdf.getPage(i)).getTextContent()).items.map(x=>x.str).join(' ')+' ';
+  return t;
+}
+const setOptions=()=>db.sets.map(s=>`<option value="${s.id}" ${s.id===current?'selected':''}>${esc(s.name)} (${s.cards.length} cards)</option>`).join('');
+const getSet=()=>db.sets.find(s=>s.id===current)||db.sets[0];
+const empty=t=>`<h1>${t}</h1><p>No flashcard sets yet. Add your notes to make the first one.</p><a class="btn" href="#generate">Generate flashcards</a>`;
+const total=()=>db.sets.reduce((n,s)=>n+s.cards.length,0);
+const stats=()=>{const q=db.quizzes,avg=q.length?Math.round(q.reduce((n,x)=>n+x.pct,0)/q.length)+'%':'none yet';
+  return `<div class="box">Flashcards saved: <b>${total()}</b><br>Study sessions: <b>${db.sessions}</b><br>Average quiz score: <b>${avg}</b></div>`};
+
+function start(id){current=id;order=mix([]);const s=getSet();if(!s)return;order=s.cards.map((_,i)=>i);pos=0;db.sessions++;db.recent=[s.name,...db.recent.filter(n=>n!==s.name)].slice(0,5);save()}
+
+function study(){
+  const s=getSet();
+  if(!s||!s.cards.length)return $('#app').innerHTML=empty('Study');
+  if(current!==s.id||order.length!==s.cards.length)start(s.id);
+  const c=s.cards[order[pos]],n=s.cards.filter(x=>db.done[x.id]).length;
+  $('#app').innerHTML=`<h1>Study</h1><select id="pick" aria-label="Flashcard set">${setOptions()}</select>
+  <button class="flip" id="flip" aria-label="Flip card"><div class="inner"><div class="face">${esc(c.q)}</div><div class="face back" aria-hidden="true">${esc(c.a)}</div></div></button>
+  <p class="mute">Card ${pos+1} of ${order.length}, ${c.level}. Select the card to flip it.</p>
+  <div class="row"><button class="alt" id="prev">Previous</button><button class="alt" id="next">Next</button><button class="alt" id="mix">Shuffle</button><button id="done">${db.done[c.id]?'Completed ✓':'Mark completed'}</button></div>
+  <progress value="${n}" max="${s.cards.length}"></progress><p class="mute">${n} of ${s.cards.length} completed</p>`;
+  $('#pick').onchange=e=>{start(e.target.value);study()};
+  $('#flip').onclick=e=>{const on=e.currentTarget.classList.toggle('on');document.querySelectorAll('.face').forEach((f,i)=>f.setAttribute('aria-hidden',i===(on?0:1)))};
+  $('#prev').onclick=()=>{pos=(pos+order.length-1)%order.length;study()};
+  $('#next').onclick=()=>{pos=(pos+1)%order.length;study()};
+  $('#mix').onclick=()=>{order=mix(order);pos=0;study()};
+  $('#done').onclick=()=>{db.done[c.id]=!db.done[c.id];save();study()};
+}
+
+function quizPage(){
+  const app=$('#app');
+  if(!db.sets.length)return app.innerHTML=empty('Quiz');
+  if(!quiz){
+    app.innerHTML=`<h1>Quiz</h1><select id="pick" aria-label="Flashcard set">${setOptions()}</select><button id="go">Start quiz</button><p class="mute" id="msg"></p>`;
+    $('#go').onclick=()=>{
+      const s=db.sets.find(x=>x.id===$('#pick').value),answers=[...new Set(s.cards.map(c=>c.a))];
+      if(answers.length<4)return $('#msg').textContent='This set needs at least 4 different answers. Add more cards in My Flashcards.';
+      quiz={name:s.name,i:0,score:0,missed:[],list:mix(s.cards).slice(0,10).map(c=>({q:c.q,a:c.a,o:mix([c.a,...mix(answers.filter(x=>x!==c.a)).slice(0,3)])}))};
+      quizPage();
+    };return;
+  }
+  const c=quiz.list[quiz.i];
+  if(!c){
+    const pct=Math.round(quiz.score/quiz.list.length*100);
+    if(!quiz.saved){quiz.saved=true;db.quizzes.push({name:quiz.name,pct});save()}
+    app.innerHTML=`<h1>You scored ${quiz.score} of ${quiz.list.length}</h1><p>${pct>=80?'Strong recall. Try another set.':pct>=50?'Good start. Review the missed cards.':'Study this set again, then retake the quiz.'}</p>${quiz.missed.map(m=>`<div class="box">${esc(m.q)}<br><b>${esc(m.a)}</b></div>`).join('')}<button id="again">Take another quiz</button>`;
+    $('#again').onclick=()=>{quiz=null;quizPage()};return;
+  }
+  app.innerHTML=`<p class="mute">Question ${quiz.i+1} of ${quiz.list.length}</p><h2>${esc(c.q)}</h2>${c.o.map((o,i)=>`<button class="opt" data-i="${i}">${esc(o)}</button>`).join('')}<p id="fb" aria-live="polite"></p>`;
+  const btns=[...app.querySelectorAll('.opt')];
+  btns.forEach(b=>b.onclick=()=>{
+    const right=c.o[b.dataset.i]===c.a;
+    btns.forEach(x=>{x.disabled=true;if(c.o[x.dataset.i]===c.a)x.classList.add('ok')});
+    if(right)quiz.score++;else{b.classList.add('no');quiz.missed.push(c)}
+    $('#fb').innerHTML=`${right?'Correct.':'Not quite. The correct answer is highlighted.'} <button id="nx">Continue</button>`;
+    $('#nx').onclick=()=>{quiz.i++;quizPage()};
+  });
+}
+
+function cards(){
+  if(!db.sets.length)return $('#app').innerHTML=empty('My Flashcards');
+  $('#app').innerHTML='<h1>My Flashcards</h1>'+db.sets.map(s=>`<details class="box" data-s="${s.id}" ${s.id===current?'open':''}><summary><b>${esc(s.name)}</b>, ${s.cards.length} cards</summary>
+  ${s.cards.map(c=>`<div data-c="${c.id}" class="box"><input value="${esc(c.q)}" data-f="q" aria-label="Question"><input value="${esc(c.a)}" data-f="a" aria-label="Answer"><button class="alt" data-act="del">Delete card</button></div>`).join('')}
+  <div class="row"><button data-act="study">Study this set</button><button class="alt" data-act="add">Add card</button><button class="alt" data-act="drop">Delete set</button></div></details>`).join('');
+  document.querySelectorAll('[data-s]').forEach(d=>{
+    const s=db.sets.find(x=>x.id===d.dataset.s);
+    d.onchange=e=>{const c=s.cards.find(x=>x.id===e.target.closest('[data-c]').dataset.c);c[e.target.dataset.f]=e.target.value;save()};
+    d.onclick=e=>{
+      const b=e.target.closest('[data-act]');if(!b)return;const act=b.dataset.act;current=s.id;
+      if(act==='study'){start(s.id);location.hash='study';return}
+      if(act==='add')s.cards.push({id:uid(),q:'New question',a:'New answer',level:'Beginner'});
+      if(act==='del')s.cards=s.cards.filter(c=>c.id!==b.closest('[data-c]').dataset.c);
+      if(act==='drop'){if(b.textContent!=='Select again to delete'){b.textContent='Select again to delete';return}db.sets=db.sets.filter(x=>x!==s)}
+      save();cards();
+    };
+  });
+}
+
+function auth(reg){
+  if(db.user){$('#app').innerHTML=`<h1>Signed in as ${esc(db.user)}</h1><button id="out">Log out</button>`;$('#out').onclick=()=>{db.user=null;save();render()};return}
+  $('#app').innerHTML=`<h1>${reg?'Create your account':'Log in'}</h1><p class="mute">Demo only: this is a name profile on this device, not secure authentication. Do not enter a real password.</p>
+  <input id="u" placeholder="Username" aria-label="Username"><input id="p" type="password" placeholder="Demo PIN" aria-label="Demo PIN"><button id="go">${reg?'Register':'Log in'}</button><p id="msg" aria-live="polite"></p>`;
+  $('#go').onclick=()=>{
+    const u=$('#u').value.trim(),p=$('#p').value,has=Object.hasOwn(db.accounts,u);
+    if(!u||p.length<4)return $('#msg').textContent='Enter a username and a PIN of at least 4 characters.';
+    if(reg&&has)return $('#msg').textContent='That username exists. Log in instead.';
+    if(!reg&&(!has||db.accounts[u]!==p))return $('#msg').textContent='Username or PIN does not match.';
+    db.accounts[u]=p;db.user=u;save();location.hash='dashboard';
+  };
+}
+
+const views={
+  home:()=>`<h1>Transform your notes into smart learning cards.</h1><p>Paste your study material or upload a PDF or TXT file, then flip, quiz and track what you remember.</p><div class="row"><a class="btn" href="#generate">Generate flashcards</a><a class="btn alt" href="#register">Register</a></div>`,
+  dashboard:()=>`<h1>${db.user?'Welcome, '+esc(db.user):'Dashboard'}</h1>${stats()}<p>Recently studied: ${db.recent.map(esc).join(', ')||'nothing yet'}</p><div class="row"><a class="btn" href="#generate">New set</a><a class="btn alt" href="#study">Study</a><a class="btn alt" href="#quiz">Take a quiz</a></div>`,
+  progress:()=>{const all=db.sets.flatMap(s=>s.cards),n=all.filter(c=>db.done[c.id]).length;
+    return `<h1>Progress</h1>${stats()}<p>${n} of ${all.length} cards completed</p><progress value="${n}" max="${all.length||1}"></progress><h2>Quiz scores</h2>${db.quizzes.slice(-8).reverse().map(q=>`<div class="box">${esc(q.name)}: <b>${q.pct}%</b><progress value="${q.pct}" max="100"></progress></div>`).join('')||'<p>Take a quiz to see your scores here.</p>'}`},
+  about:()=>`<h1>About</h1><p>AI Flashcard Generator is a student learning project. This static version runs fully in your browser and saves data on this device.</p><p>Cards are made by simple sentence rules, not an AI model. Connecting Gemini safely needs a backend, such as Flask, to keep the API key private.</p>`,
+  generate:()=>`<h1>Generate flashcards</h1><input id="name" placeholder="Subject or topic" aria-label="Subject or topic"><input id="file" type="file" accept=".pdf,.txt" aria-label="Upload PDF or TXT"><textarea id="text" rows="10" aria-label="Study material">Python is a high-level programming language. It is easy to learn and supports object-oriented programming. A list is an ordered and mutable collection. A tuple is an ordered and immutable collection. A dictionary is a collection of key and value pairs.</textarea><button id="make">Generate flashcards</button><p id="msg" aria-live="polite"></p>`
+};
+function render(){
+  const p=pages[location.hash.slice(1)]?location.hash.slice(1):'home';
+  $('#nav').innerHTML=Object.entries(pages).map(([k,v])=>`<a href="#${k}" ${k===p?'aria-current="page"':''}>${v}</a>`).join('');
+  if(p==='study')return study();
+  if(p==='quiz')return quizPage();
+  if(p==='cards')return cards();
+  if(p==='login'||p==='register')return auth(p==='register');
+  $('#app').innerHTML=views[p]();
+  if(p==='generate'){
+    $('#file').onchange=async e=>{
+      const f=e.target.files[0];if(!f)return;
+      const box=$('#text'),msg=$('#msg');msg.textContent='Reading file…';
+      try{box.value=await readFile(f);msg.textContent=box.value.trim()?'File loaded.':'No text found. Scanned PDFs are not supported.';if(!$('#name').value)$('#name').value=f.name.replace(/\.\w+$/,'')}
+      catch(err){msg.textContent='Could not read that file. Try another PDF or TXT.'}
+    };
+    $('#make').onclick=()=>{
+      const list=generate($('#text').value);
+      if(!list.length)return $('#msg').textContent='Add a few full sentences of study material.';
+      const s={id:uid(),name:$('#name').value.trim()||'Untitled set',cards:list};
+      db.sets.unshift(s);start(s.id);location.hash='study';
+    };
+  }
+}
+addEventListener('hashchange',()=>{render();scrollTo(0,0)});
+render();
+</script>
+</body>
+</html>
